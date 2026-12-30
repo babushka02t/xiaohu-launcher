@@ -117,10 +117,10 @@ fn rules(list: &str) -> u32 {
 
 /// The mends of the last pass, off: `1` for all, or names with commas between. band: no strip of moved road before the line where the newer frame ends.
 /// chance: no single unmoved pixels. smear: no dark dashes of a running thing's blur beside it. tried: no bites in its outline. dark: a shadow stays under
-/// its car by night. (The last three in the finer form alone.)
+/// its car by night. light: that shadow, and the glow of lamps, stay whole at speed; with band and dark. (The last four in the finer form alone.)
 /// And one that costs a pass and memory, by its name alone (`1,arm`), in the finer form: [`ARM`].
 fn mends(said: &str) -> u32 {
-    const ALL: [(&str, u32); 5] = [("band", 2048), ("chance", 4096), ("smear", 8192), ("tried", 16384), ("dark", 32768)];
+    const ALL: [(&str, u32); 6] = [("band", 2048), ("chance", 4096), ("smear", 8192), ("tried", 16384), ("dark", 32768), ("light", 131072)];
     let said = said.trim().to_ascii_lowercase();
     let has = |name: &str| said.split(',').any(|one| one.trim() == name);
     let every = ["1", "on", "true", "yes"].into_iter().any(has);

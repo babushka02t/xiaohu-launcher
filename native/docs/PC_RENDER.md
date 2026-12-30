@@ -1564,8 +1564,9 @@ game here yet.**
   4.0.2): one to five pictures to a frame from the engine's movements and depth, on
   every card and without a library. It takes the way of DLSS and FSR through `screen_generated.rs`. The finer form of its passes makes them (`XIAOHU_NATIVE_MVFG_FINE=0`: the plain one),
   `XIAOHU_NATIVE_MVFG_FEWER_PASSES=1` makes a picture in 6 passes in the place of 16 (the same picture), `XIAOHU_NATIVE_MVFG_OFF=<names>` leaves rules out.
-  `XIAOHU_NATIVE_MVFG_MENDS=1` (or some of `band`, `chance`, `smear`, `tried`, `dark`, with commas between; off) mends the strip across the road before the line where the
+  `XIAOHU_NATIVE_MVFG_MENDS=1` (or some of `band`, `chance`, `smear`, `tried`, `dark`, `light`, with commas between; off) mends the strip across the road before the line where the
   newer frame ends, single unmoved pixels, dark dashes and bites at the outline of a running person, and a shadow that goes with the road by night.
+  `light`: beside and behind a car at speed its shadow, the glow of lamps and a flash of the exhaust are not torn (best with `band` and `dark`).
   `arm`, by its name alone (`1,arm`): a limb that the next frame hides in part is not cut along that frame's outline (one pass a frame and 4 bytes a drawn pixel more).
   `XIAOHU_NATIVE_MVFG_SHOTS=<n>` writes what it makes into the folder of `XIAOHU_NATIVE_CAPTURE` (every n frames, four times): other pictures of a run never
   show a generated one. At

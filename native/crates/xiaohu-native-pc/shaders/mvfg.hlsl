@@ -55,6 +55,7 @@ cbuffer Constants : register(b0)
 #define F_SMEAR 8192u  // a sample in the motion blur of a near thing is left to the other frame
 #define F_TRIED 16384u // another motion is taken only if A shows its thing too
 #define F_DARK 32768u  // shading that stays in place is told from the ground in a dark picture too
+#define F_LIGHT 131072u // a shadow and a glow beside a thing that stands on the screen (a car) stay whole while the road goes under them
 
 Texture2D<float4> frameA : register(t0);
 Texture2D<float4> frameB : register(t1);
@@ -873,6 +874,43 @@ bool alike(float2 own, float2 m) { return length(own - m) < max(0.75, 0.15 * len
 bool goesB(float2 pr, float2 m) { return alike(mB(texelB(pr - (1.0 - t) * m)), m); }
 bool goesA(float2 pr, float2 m) { return alike(mA(texelA((pr + t * m) * float2(rszA) / float2(rsz))), m); }
 
+// The light that came (or went) between A and B around a place: what the change has in common over a stretch wider than a line on the road.
+// What goes with the car in the picture says nothing of the road's light and is left out.
+float3 lit(float2 q, float2 sc, float2 scA)
+{
+    float3 lo = 1e3, hi = -1e3;
+    float n = 0.0;
+    [loop] for (int k = 0; k < 9; ++k)
+    {
+        const float an = 0.7853982 * float(k);
+        const float2 u = q + (k == 8 ? float2(0.0, 0.0) : (k % 2 == 0 ? 44.0 : 22.0) * float2(cos(an), sin(an)));
+        if (inside(u) && length(mA(texelA(u / scA))) * sc.x >= 16.0 && length(mB(texelB(u / sc))) * sc.x >= 16.0)
+        {
+            const float3 d = lp5(frameB, u) - lp5(frameA, u);
+            lo = min(lo, d);
+            hi = max(hi, d);
+            n += 1.0;
+        }
+    }
+    return n < 4.0 ? float3(0.0, 0.0, 0.0) : max(lo, 0.0) + min(hi, 0.0);
+}
+
+// How clear of a nearer thing that goes another way (the car, over the road) the place `q` of A or of B is: 0 at its outline, 1 from 120.0 pixels on.
+float clear_of(bool ofA, float2 q, float2 m, float zP, float2 sc)
+{
+    float hit = 0.0;
+    [loop] for (int k = 0; k < 24; ++k)
+    {
+        const float an = 2.3999632 * float(k);
+        const float2 u = (q + 120.0 * sqrt((float(k) + 0.5) / 24.0) * float2(cos(an), sin(an))) / sc;
+        const int2 at = ofA ? texelA(u) : texelB(u);
+        const float2 own = ofA ? mA(at) : mB(at);
+        const float z = meters(ofA ? rzA(at) : rzB(at));
+        hit += length(own * sc - m) > 0.5 * length(m) && z < zP * 1.35 + 0.5 ? 1.0 : 0.0;
+    }
+    return saturate(1.0 - hit / 10.0);
+}
+
 [numthreads(8, 8, 1)] void main(uint3 id : SV_DispatchThreadID)
 {
     const int2 p = int2(id.xy);
@@ -907,6 +945,8 @@ bool goesA(float2 pr, float2 m) { return alike(mA(texelA((pr + t * m) * float2(r
     const uint key = keys[uint(r.y) * rsz.x + uint(r.x)];
     // (F_ARM: A's own texel, of a thing that B does not show.)
     const bool ofA = (flags & F_ARM) != 0u && key != 0u && ((key >> 16) & 255u) == 0u;
+    // (F_LIGHT: of the road alone, not of such a thing.)
+    const bool light = (flags & F_LIGHT) != 0u && !ofA;
     const bool hole = key == 0u || (band && !ofA && from_outside(c, v.xy));
     // As above: a gap because B's part has left the frame.
     bool offB = false;
@@ -1094,8 +1134,16 @@ bool goesA(float2 pr, float2 m) { return alike(mA(texelA((pr + t * m) * float2(r
     const float few = (flags & F_NOCORE) == 0u ? 200.0 : 48.0;
     const float fA = saturate(min(min(qA.x, lim.x - qA.x), min(qA.y, lim.y - qA.y)) / few);
     const float fB = saturate(min(min(qB.x, lim.x - qB.x), min(qB.y, lim.y - qB.y)) / few);
-    const float shA = visA ? (1.0 - t) * softA * max(fA, 0.02) : 0.0;
-    const float shB = visB ? t * max(fB, 0.02) : 0.0;
+    // The car's glow lies on the road around it, and its own light. The road beside it in A is under the car a little later: A counted in full up to
+    // the car's outline there and then not at all, and that outline stood on the road beside the car. It fades out towards it (and B the same).
+    float nearA = 1.0, nearB = 1.0;
+    [branch] if (light && visA && visB && length(m) > 24.0 && (flags & (F_NOCORE | F_NOBOTH)) == 0u)
+    {
+        nearA = clear_of(true, qA, m, zP, sc);
+        nearB = clear_of(false, qB, m, zP, sc);
+    }
+    const float shA = visA ? (1.0 - t) * softA * max(min(fA, nearA), 0.02) : 0.0;
+    const float shB = visB ? t * max(min(fB, nearB), 0.02) : 0.0;
     float wA = 1.0 - t;
     if (shA + shB > 0.0)
         wA = shA / (shA + shB);
@@ -1113,15 +1161,19 @@ bool goesA(float2 pr, float2 m) { return alike(mA(texelA((pr + t * m) * float2(r
             cB = cubic(frameB, qB, cB);
     }
     float4 o = cA * wA + cB * (1.0 - wA);
+    // Dark places are alike by chance at night. Where the place itself is outside of all that lies between the two samples,
+    // that it did not change says nothing: the unmoved picture stood as black spots in the glow of lamps.
+    const float3 under = min(cA.rgb, cB.rgb) - still.rgb, over = still.rgb - max(cA.rgb, cB.rgb);
+    const bool between = !light || max(largest(under), largest(over)) < max(4.0, 0.25 * dw);
     // As above: shading that stays in place on screen while the ground under it moves.
     if ((flags & F_NOSHADE) == 0u && !onA && !onB)
     {
         bool want = false;
-        float differs = 1.0, edge = 0.0;
+        float differs = 1.0, edge = 0.0, taken = 0.0;
         // (F_DARK: a car's shadow on a road by night is a step of under ten. Measured against how bright the place is.)
         const float dim = (flags & F_DARK) != 0u ? clamp(largest(max(max(cA.rgb, cB.rgb), max(a0.rgb, b0.rgb))) / 64.0, 0.25, 1.0) : 1.0;
         // (F_BAND: as above.)
-        const bool faded = band && (wA >= 0.95 || (fA < 1.0 && softA >= 1.0));
+        const bool faded = (band && (wA >= 0.95 || (fA < 1.0 && softA >= 1.0))) || (light && min(fA, fB) < 1.0);
         if (visA && visB && ((wA > 0.05 && wA < 0.95) || faded) && (flags & (F_NOCORE | F_NOBOTH)) == 0u)
         {
             differs = saturate((dw - 10.0 * dim) / (10.0 * dim));
@@ -1131,6 +1183,8 @@ bool goesA(float2 pr, float2 m) { return alike(mA(texelA((pr + t * m) * float2(r
             const float whole = band ? (wA > 1.0 - t ? t : 1.0 - t) : max(t, 1.0 - t);
             if (min(fA, fB) < 1.0)
                 edge = saturate((abs(wA - (1.0 - t)) / whole - 0.1) / 0.8);
+            if (!between)
+                differs = 0.0;
             want = max(differs, edge) > 0.0;
         }
         else if (wA <= 0.05 && !hole && inA && inB)
@@ -1156,8 +1210,39 @@ bool goesA(float2 pr, float2 m) { return alike(mA(texelA((pr + t * m) * float2(r
             // are alike by chance, and the unmoved picture stood among the moved one.
             if (inA && inB && stays < 12.0)
                 differs *= saturate((largest(abs(lp5(frameA, qA) - lp5(frameB, qB))) - 2.0 * stays - 4.0 * dim) / (6.0 * dim));
-            o.rgb = lerp(o.rgb, still.rgb, max(differs, edge) * (1.0 - saturate((stays - 6.0) / 6.0)));
+            taken = max(differs, edge) * (1.0 - saturate((stays - 6.0) / 6.0));
+            o.rgb = lerp(o.rgb, still.rgb, taken);
         }
+        // A light that came or went between A and B (a flash of the exhaust, a lamp gone by) is drawn by the shares of A and B. Where one of them
+        // is alone it was that one's light, all of it or none, in the car's outline: it gets the share of this time too.
+        [branch] if (light && length(m) > 8.0 && (shA + shB) > 0.0 && taken < 1.0 && abs(wA - (1.0 - t)) > 0.1 && (flags & (F_NOCORE | F_NOBOTH)) == 0u)
+        {
+            const float3 come = (wA > 0.05 ? lit(qA, sc, scA) * wA : 0.0) + (wA < 0.95 ? lit(qB, sc, scA) * (1.0 - wA) : 0.0);
+            o.rgb = clamp(o.rgb + come * ((1.0 - taken) * (wA - (1.0 - t)) * saturate((largest(abs(come)) - 2.0) / 3.0)), 0.0, 255.0);
+        }
+        // And one sample alone, because the car hides the other, can be of another light: road in the car's shadow, and a second shadow beside it.
+        // Again where each sample's own place is as bright in A as in B: then this place is no brighter and no darker than A and B show it, however
+        // much these two differ (at speed on a bright road more than the rules above allow).
+        [branch] if (light && length(m) > 8.0 && (shA + shB) > 0.0 && taken < 1.0 && (flags & (F_NOCORE | F_NOBOTH)) == 0u)
+        {
+            const float3 a = lp5(frameA, float2(p)), b = lp5(frameB, float2(p)), aa = lp5(frameA, qA), bb = lp5(frameB, qB);
+            const float3 here = b - a, atA = lp5(frameB, qA) - aa, atB = bb - lp5(frameA, qB);
+            // (a light that changed the same way here is no thing that moved)
+            const float moves = max(wA > 0.05 ? min(largest(abs(atA)), largest(abs(atA - here))) : 0.0, wA < 0.95 ? min(largest(abs(atB)), largest(abs(atB - here))) : 0.0);
+            const float3 used = aa * wA + bb * (1.0 - wA);
+            const float own = du < 40.0 ? 0.35 : 1.0; // (a line or an edge that went over the place is no light)
+            const float3 near_lo = lerp(still.rgb, min(a0.rgb, b0.rgb), own) - 1.0, near_hi = lerp(still.rgb, max(a0.rgb, b0.rgb), own) + 1.0;
+            const float3 held = clamp(o.rgb, near_lo, near_hi);
+            // (Right beside the car a mean has the car in it, and the pixel itself tells.)
+            float far = largest(abs(clamp(used, min(a, b), max(a, b)) - used));
+            if (wA <= 0.05 && length(mA_land) * sc.x < 16.0)
+                far = max(far, largest(abs(held - o.rgb)));
+            o.rgb = lerp(o.rgb, held, saturate((far - moves) / 3.0) * (1.0 - saturate((moves - max(12.0, 0.65 * far)) / max(12.0, 0.3 * far))));
+        }
+        // Where neither counts for much, A right beside the car and B at the edge of the frame, both can be darker than the place ever was. As past the
+        // line where B ends (below): the unmoved picture. (Not along the frame's edges where no such thing is near.)
+        if (light && visA && visB)
+            o = lerp(o, still, (1.0 - min(nearA, nearB)) * (1.0 - saturate(max(min(fA, nearA), min(fB, nearB)) / 0.35)));
     }
     if (offB && inA && length(mA_land) * sc.x < 24.0 && length(mA_land - v.xy) > 0.6 * length(v.xy))
         o = still;
@@ -1165,7 +1250,7 @@ bool goesA(float2 pr, float2 m) { return alike(mA(texelA((pr + t * m) * float2(r
     // here: not the place itself, at any distance.
     const float z0 = min(meters(rzA(texelA(c / scA))), meters(rzB(texelB(pr))));
     const bool thin = visA && (visB || ofA) && z0 > 1.5 && zP < z0 * 0.85;
-    if (!thin)
+    if (!thin && between)
     {
         // Plain and the same in both: the inside of a panel, if the motion brings two different things here.
         bool panel = false;
